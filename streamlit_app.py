@@ -630,7 +630,7 @@ with tab_history:
 # ############################-------------------------- Production Stock Configuration--------------------------------##############################################
 # -----------------------------------------------------------------------------------------------------------------------------------------------------------------#
 
-WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxRLpoxmO3XiVgRovNu1nF0E_6MHEpghvZF5spTTOp0vvyt-rgXWzgg18-dh8_99Efx/exec"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyt9cs79USDoi-k-AFCZGHPsp0NfN5ity4OAiZQQVpRyupzb0pdOA3pxjcEmTiaIxA/exec"
 
 st.set_page_config(page_title="Production Stock Ledger", page_icon="📦", layout="wide")
 
