@@ -634,15 +634,6 @@ WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyt9cs79USDoi-k-AFCZGHPsp
 
 st.set_page_config(page_title="Production Stock Ledger", page_icon="📦", layout="wide")
 
-STOCK_RECORD_COLUMNS = [
-    "Company",
-    "Product",
-    "Number of sheet (PCS)",
-    "TotalBox/Inner/Sheet",
-    "Total Delivery",
-    "Total Stock",
-]
-
 
 def clean_date_column(df, col_name="Date"):
     """Converts Apps Script ISO UTC timestamps back to Asia/Kolkata (IST) DD/MM/YYYY format."""
@@ -687,16 +678,10 @@ def fetch_data():
             master_df = clean_date_column(master_df, "Date")
             history_df = clean_date_column(history_df, "Date")
 
-            if not stock_record_df.empty:
-                for col in STOCK_RECORD_COLUMNS:
-                    if col not in stock_record_df.columns:
-                        stock_record_df[col] = ""
-                stock_record_df = stock_record_df[STOCK_RECORD_COLUMNS]
-
             return master_df, history_df, stock_record_df
     except Exception as e:
         st.error(f"Failed to fetch data from backend: {e}")
-    return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(columns=STOCK_RECORD_COLUMNS)
+    return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
 
 def calculate_totals(pcs, category, conversion_rule, rate_val):
@@ -961,12 +946,10 @@ with tab1:
             st.warning("⚠️ Please enter Rate (Rs).")
         else:
             payload = {
-                "action": "add_production_entry",
                 "Date": entry_date.strftime("%d/%m/%Y"),
                 "Company": final_company.strip(),
                 "Product": final_product.strip(),
                 "PCS": int(pcs_val),
-                "Number of sheet (PCS)": int(pcs_val),
                 "Category": category_val,
                 "Sheet Size (H)": sheet_size_h.strip(),
                 "Sheet Size (W)": sheet_size_w.strip(),
@@ -990,7 +973,7 @@ with tab1:
                     if res.status_code == 200 and res_json.get("status") == "success":
                         st.session_state.entry_success_msg = (
                             f"✅ Entry added for **{final_company.strip()} — {final_product.strip()}** "
-                            f"and synced to **Stock_Record**!"
+                            f"and updated **Number of sheet (PCS)** & **TotalBox/Inner/Sheet** in **Stock_Record**!"
                         )
                         st.session_state.form_key += 1
                         st.rerun()
@@ -1018,20 +1001,19 @@ with tab2:
         st.info("No master records available.")
 
 # ------------------------------------------------------
-# Tab 3: Stock Record (6 Columns Synced from Production_Stock)
+# Tab 3: Stock Record (Stock_Record)
 # ------------------------------------------------------
 with tab3:
     c_sr1, c_sr2 = st.columns([3, 1.3])
     with c_sr1:
         st.subheader("📊 Stock Record (`Stock_Record`)")
         st.caption(
-            "Supplied from `Production_Stock` (`Company`, `Product`, `Number of sheet (PCS)`, "
-            "`TotalBox/Inner/Sheet`) alongside `Total Delivery` and `Total Stock`."
+            "Updates **Number of sheet (PCS)** and **TotalBox/Inner/Sheet** from `Production_Stock` without altering other columns."
         )
     with c_sr2:
         st.write("")
         if st.button("🔄 Sync All from Production_Stock", use_container_width=True):
-            with st.spinner("Syncing all rows from Production_Stock to Stock_Record..."):
+            with st.spinner("Syncing Number of sheet (PCS) & TotalBox/Inner/Sheet to Stock_Record..."):
                 try:
                     sync_res = requests.post(
                         WEB_APP_URL,
@@ -1048,14 +1030,14 @@ with tab3:
                     st.error(f"❌ Network error: {e}")
 
     if not stock_record_df.empty:
-        sr_companies = ["All"] + sorted(
-            stock_record_df["Company"].dropna().astype(str).str.strip().unique().tolist()
-        )
-        sel_sr_comp = st.selectbox("Filter by Company", sr_companies, key="sr_comp_filter")
-
         view_sr_df = stock_record_df.copy()
-        if sel_sr_comp != "All":
-            view_sr_df = view_sr_df[view_sr_df["Company"].astype(str).str.strip() == sel_sr_comp]
+        if "Company" in view_sr_df.columns:
+            sr_companies = ["All"] + sorted(
+                view_sr_df["Company"].dropna().astype(str).str.strip().unique().tolist()
+            )
+            sel_sr_comp = st.selectbox("Filter by Company", sr_companies, key="sr_comp_filter")
+            if sel_sr_comp != "All":
+                view_sr_df = view_sr_df[view_sr_df["Company"].astype(str).str.strip() == sel_sr_comp]
 
         st.dataframe(view_sr_df, use_container_width=True, hide_index=True)
         st.download_button(
