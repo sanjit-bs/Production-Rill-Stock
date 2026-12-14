@@ -632,7 +632,16 @@ with tab_history:
 
 WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxRLpoxmO3XiVgRovNu1nF0E_6MHEpghvZF5spTTOp0vvyt-rgXWzgg18-dh8_99Efx/exec"
 
-st.set_page_config(page_title="Production Stock Ledger", layout="wide")
+st.set_page_config(page_title="Production Stock Ledger", page_icon="📦", layout="wide")
+
+STOCK_RECORD_COLUMNS = [
+    "Company",
+    "Product",
+    "Number of sheet (PCS)",
+    "TotalBox/Inner/Sheet",
+    "Total Delivery",
+    "Total Stock",
+]
 
 
 def clean_date_column(df, col_name="Date"):
@@ -645,13 +654,11 @@ def clean_date_column(df, col_name="Date"):
             return ""
         val_str = str(val).strip()
 
-        # Handle ISO strings from Google Apps Script (e.g., 2026-08-31T18:30:00.000Z)
         if "T" in val_str or "Z" in val_str:
             dt = pd.to_datetime(val_str, errors="coerce", utc=True)
             if pd.notna(dt):
                 return dt.tz_convert("Asia/Kolkata").strftime("%d/%m/%Y")
 
-        # Handle DD/MM/YYYY string formats
         try:
             dt = pd.to_datetime(val_str, format="%d/%m/%Y", errors="coerce")
             if pd.notna(dt):
@@ -659,7 +666,6 @@ def clean_date_column(df, col_name="Date"):
         except Exception:
             pass
 
-        # Handle YYYY-MM-DD or other standard string formats
         dt = pd.to_datetime(val_str, errors="coerce")
         if pd.notna(dt):
             return dt.strftime("%d/%m/%Y")
@@ -670,22 +676,27 @@ def clean_date_column(df, col_name="Date"):
     return df
 
 
-# @st.cache_data(ttl=5)
 def fetch_data():
     try:
-        response = requests.get(WEB_APP_URL, timeout=20).json()
+        response = requests.get(WEB_APP_URL, timeout=25).json()
         if response.get("status") == "success":
             master_df = pd.DataFrame(response.get("master", []))
             history_df = pd.DataFrame(response.get("history", []))
+            stock_record_df = pd.DataFrame(response.get("stock_record", []))
 
-            # Format date columns to match Google Sheet DD/MM/YYYY format
             master_df = clean_date_column(master_df, "Date")
             history_df = clean_date_column(history_df, "Date")
 
-            return master_df, history_df
+            if not stock_record_df.empty:
+                for col in STOCK_RECORD_COLUMNS:
+                    if col not in stock_record_df.columns:
+                        stock_record_df[col] = ""
+                stock_record_df = stock_record_df[STOCK_RECORD_COLUMNS]
+
+            return master_df, history_df, stock_record_df
     except Exception as e:
         st.error(f"Failed to fetch data from backend: {e}")
-    return pd.DataFrame(), pd.DataFrame()
+    return pd.DataFrame(), pd.DataFrame(), pd.DataFrame(columns=STOCK_RECORD_COLUMNS)
 
 
 def calculate_totals(pcs, category, conversion_rule, rate_val):
@@ -693,24 +704,15 @@ def calculate_totals(pcs, category, conversion_rule, rate_val):
         return None, None
 
     rule = str(conversion_rule).lower().strip()
-    total_box = 0.0
+    total_box = float(pcs)
 
-    if "sheet * 2" in rule:
-        total_box = pcs * 2.0
-    elif "sheet * 1" in rule:
-        total_box = pcs * 1.0
-    elif "sheet / 2" in rule:
-        total_box = pcs / 2.0
-    elif "sheet * 6" in rule:
-        total_box = pcs * 6.0
-    elif "sheet * 8" in rule:
-        total_box = pcs * 8.0
-    elif "sheet * 16" in rule:
-        total_box = pcs * 16.0
-    elif "sheet * 9" in rule:
-        total_box = pcs * 9.0
-    else:
-        total_box = float(pcs)
+    mul_match = re.search(r"sheet\s*\*\s*(\d+(?:\.\d+)?)", rule)
+    div_match = re.search(r"sheet\s*/\s*(\d+(?:\.\d+)?)", rule)
+
+    if mul_match:
+        total_box = pcs * float(mul_match.group(1))
+    elif div_match and float(div_match.group(1)) != 0:
+        total_box = pcs / float(div_match.group(1))
 
     # Inner and Label categories charge per sheet; Mini and NF charge per box
     if str(category).strip().lower() in ["inner", "label"]:
@@ -721,14 +723,36 @@ def calculate_totals(pcs, category, conversion_rule, rate_val):
     return round(total_box, 2), round(total_charge, 2)
 
 
-master_df, history_df = fetch_data()
+def df_to_excel_bytes(df, sheet_name="Sheet1"):
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name=sheet_name)
+    return output.getvalue()
 
-st.markdown("---")
-st.subheader("📦 Production Stock Tracker")
 
-tab1, tab2, tab3 = st.tabs(
-    ["⚡ Record Entry", "📋 Master Stock", "📜 History Log"]
-)
+# ======================================================
+# Session State & Data Load
+# ======================================================
+if "form_key" not in st.session_state:
+    st.session_state.form_key = 0
+if "entry_success_msg" not in st.session_state:
+    st.session_state.entry_success_msg = ""
+
+master_df, history_df, stock_record_df = fetch_data()
+key_suffix = st.session_state.form_key
+
+st.title("📦 Production Stock Ledger")
+
+if st.session_state.entry_success_msg:
+    st.success(st.session_state.entry_success_msg)
+    st.session_state.entry_success_msg = ""
+
+tab1, tab2, tab3, tab4 = st.tabs([
+    "⚡ Record Entry",
+    "📋 Master Stock (Production_Stock)",
+    "📊 Stock Record (Stock_Record)",
+    "📜 History Log (Production_Stock_H)"
+])
 
 # ------------------------------------------------------
 # Tab 1: Live Interactive Record Entry
@@ -736,12 +760,15 @@ tab1, tab2, tab3 = st.tabs(
 with tab1:
     st.subheader("Add Production Record")
 
-    entry_date = st.date_input("Select Entry Date *", value=date.today(), format="DD/MM/YYYY")
+    entry_date = st.date_input(
+        "Select Entry Date *",
+        value=date.today(),
+        format="DD/MM/YYYY",
+        key=f"entry_date_{key_suffix}"
+    )
 
     avail_companies = (
-        sorted(
-            list(set(master_df["Company"].dropna().astype(str).str.strip()))
-        )
+        sorted(list(set(master_df["Company"].dropna().astype(str).str.strip())))
         if not master_df.empty and "Company" in master_df.columns
         else []
     )
@@ -751,22 +778,21 @@ with tab1:
         sel_company = st.selectbox(
             "Select Company *",
             ["Select Company...", "➕ Add New Company"] + avail_companies,
+            key=f"sel_comp_{key_suffix}"
         )
 
     if sel_company == "➕ Add New Company":
         final_company = st.text_input(
-            "Type New Company Name *", placeholder="Enter company name"
+            "Type New Company Name *",
+            placeholder="Enter company name",
+            key=f"new_comp_{key_suffix}"
         )
         avail_products = []
     elif sel_company != "Select Company...":
         final_company = sel_company
-        comp_matched_df = master_df[master_df["Company"] == sel_company]
+        comp_matched_df = master_df[master_df["Company"].astype(str).str.strip() == sel_company]
         avail_products = sorted(
-            list(
-                set(
-                    comp_matched_df["Product"].dropna().astype(str).str.strip()
-                )
-            )
+            list(set(comp_matched_df["Product"].dropna().astype(str).str.strip()))
         )
     else:
         final_company = ""
@@ -777,6 +803,7 @@ with tab1:
             sel_product = st.selectbox(
                 "Select Product *",
                 ["Select Product...", "➕ Add New Product"] + avail_products,
+                key=f"sel_prod_{key_suffix}"
             )
         elif sel_company == "➕ Add New Company":
             sel_product = "➕ Add New Product"
@@ -785,7 +812,9 @@ with tab1:
 
     if sel_product == "➕ Add New Product":
         final_product = st.text_input(
-            "Type New Product Name *", placeholder="Enter product name"
+            "Type New Product Name *",
+            placeholder="Enter product name",
+            key=f"new_prod_{key_suffix}"
         )
     elif sel_product != "Select Product...":
         final_product = sel_product
@@ -812,9 +841,7 @@ with tab1:
         ]
         if not matched_item.empty:
             default_cat = str(matched_item.iloc[0].get("Category", ""))
-            default_rule = str(
-                matched_item.iloc[0].get("Sheet to Box or Inner", "")
-            )
+            default_rule = str(matched_item.iloc[0].get("Sheet to Box or Inner", ""))
             default_size_h = str(matched_item.iloc[0].get("Sheet Size (H)", ""))
             default_size_w = str(matched_item.iloc[0].get("Sheet Size (W)", ""))
             default_remark = str(matched_item.iloc[0].get("Remark", ""))
@@ -830,16 +857,20 @@ with tab1:
     col_f1, col_f2 = st.columns(2)
 
     categories = ["Select Category...", "Mini", "Inner", "NF", "Label"]
-    cat_index = (
-        categories.index(default_cat) if default_cat in categories else 0
-    )
+    cat_index = categories.index(default_cat) if default_cat in categories else 0
 
     with col_f1:
-        category_val = st.selectbox("Category *", categories, index=cat_index)
+        category_val = st.selectbox(
+            "Category *",
+            categories,
+            index=cat_index,
+            key=f"cat_{key_suffix}_{final_company}_{final_product}"
+        )
         sheet_to_box_val = st.text_input(
             "Sheet to Box or Inner *",
             value=default_rule,
             placeholder="e.g. sheet * 2 = box",
+            key=f"rule_{key_suffix}_{final_company}_{final_product}"
         )
         pcs_val = st.number_input(
             "Number of sheet (PCS) *",
@@ -847,21 +878,23 @@ with tab1:
             step=1,
             value=None,
             placeholder="Enter sheet quantity",
+            key=f"pcs_{key_suffix}"
         )
 
-        # Sheet Size Fields
         col_dim1, col_dim2 = st.columns(2)
         with col_dim1:
             sheet_size_h = st.text_input(
                 "Sheet Size (H)",
                 value=default_size_h,
                 placeholder="e.g. 10",
+                key=f"size_h_{key_suffix}_{final_company}_{final_product}"
             )
         with col_dim2:
             sheet_size_w = st.text_input(
                 "Sheet Size (W)",
                 value=default_size_w,
                 placeholder="e.g. 15",
+                key=f"size_w_{key_suffix}_{final_company}_{final_product}"
             )
 
     with col_f2:
@@ -871,9 +904,9 @@ with tab1:
             step=0.01,
             value=default_rate,
             placeholder="Enter rate",
+            key=f"rate_{key_suffix}_{final_company}_{final_product}"
         )
 
-        # Calculate live outputs immediately on widget value changes
         calc_box, calc_charge = calculate_totals(
             pcs_val,
             category_val if category_val != "Select Category..." else "",
@@ -881,28 +914,41 @@ with tab1:
             rate_val,
         )
 
+        box_state_key = f"box_val_{key_suffix}"
+        last_box_calc_key = f"last_box_calc_{key_suffix}"
+        if st.session_state.get(last_box_calc_key) != calc_box:
+            st.session_state[box_state_key] = calc_box
+            st.session_state[last_box_calc_key] = calc_box
+
+        charge_state_key = f"charge_val_{key_suffix}"
+        last_charge_calc_key = f"last_charge_calc_{key_suffix}"
+        if st.session_state.get(last_charge_calc_key) != calc_charge:
+            st.session_state[charge_state_key] = calc_charge
+            st.session_state[last_charge_calc_key] = calc_charge
+
         total_box_val = st.number_input(
             "TotalBox/Inner/Sheet *",
             min_value=0.0,
             step=0.1,
-            value=calc_box,
             placeholder="Auto-calculated or enter value",
+            key=box_state_key
         )
         total_charge_val = st.number_input(
             "Total Processing Charge (Rs) *",
             min_value=0.0,
             step=0.1,
-            value=calc_charge,
             placeholder="Auto-calculated or enter value",
+            key=charge_state_key
         )
         remark_val = st.text_input(
             "Remark",
             value=default_remark,
             placeholder="Optional notes / batch details",
+            key=f"remark_{key_suffix}_{final_company}_{final_product}"
         )
 
     st.write("")
-    submitted = st.button("Submit Production Entry", type="primary")
+    submitted = st.button("Submit Production Entry", type="primary", use_container_width=True)
 
     if submitted:
         if not final_company or not final_product:
@@ -915,10 +961,12 @@ with tab1:
             st.warning("⚠️ Please enter Rate (Rs).")
         else:
             payload = {
+                "action": "add_production_entry",
                 "Date": entry_date.strftime("%d/%m/%Y"),
                 "Company": final_company.strip(),
                 "Product": final_product.strip(),
                 "PCS": int(pcs_val),
+                "Number of sheet (PCS)": int(pcs_val),
                 "Category": category_val,
                 "Sheet Size (H)": sheet_size_h.strip(),
                 "Sheet Size (W)": sheet_size_w.strip(),
@@ -933,41 +981,104 @@ with tab1:
                 "Remark": remark_val.strip(),
             }
 
-            with st.spinner("Writing to Google Sheets..."):
+            with st.spinner("Updating Production_Stock, Production_Stock_H & Stock_Record..."):
                 try:
                     res = requests.post(
                         WEB_APP_URL, json=payload, allow_redirects=True, timeout=30
                     )
-                    if (
-                        res.status_code == 200
-                        and res.json().get("status") == "success"
-                    ):
-                        st.success("✅ Entry added successfully!")
-                        st.cache_data.clear()
+                    res_json = res.json()
+                    if res.status_code == 200 and res_json.get("status") == "success":
+                        st.session_state.entry_success_msg = (
+                            f"✅ Entry added for **{final_company.strip()} — {final_product.strip()}** "
+                            f"and synced to **Stock_Record**!"
+                        )
+                        st.session_state.form_key += 1
                         st.rerun()
                     else:
                         st.error(
-                            f"❌ Script error: {res.json().get('message', 'Unknown error')}"
+                            f"❌ Script error: {res_json.get('message', 'Unknown error')}"
                         )
                 except Exception as err:
                     st.error(f"❌ Network error: {err}")
 
 # ------------------------------------------------------
-# Tab 2: Master Stock Summary
+# Tab 2: Master Stock Summary (Production_Stock)
 # ------------------------------------------------------
 with tab2:
     st.subheader("📋 Current Master Stock (Production_Stock)")
     if not master_df.empty:
         st.dataframe(master_df, use_container_width=True, hide_index=True)
+        st.download_button(
+            "⬇️ Download Master Stock (Excel)",
+            data=df_to_excel_bytes(master_df, "Production_Stock"),
+            file_name="Production_Stock_Master.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
     else:
         st.info("No master records available.")
 
 # ------------------------------------------------------
-# Tab 3: History Log
+# Tab 3: Stock Record (6 Columns Synced from Production_Stock)
 # ------------------------------------------------------
 with tab3:
+    c_sr1, c_sr2 = st.columns([3, 1.3])
+    with c_sr1:
+        st.subheader("📊 Stock Record (`Stock_Record`)")
+        st.caption(
+            "Supplied from `Production_Stock` (`Company`, `Product`, `Number of sheet (PCS)`, "
+            "`TotalBox/Inner/Sheet`) alongside `Total Delivery` and `Total Stock`."
+        )
+    with c_sr2:
+        st.write("")
+        if st.button("🔄 Sync All from Production_Stock", use_container_width=True):
+            with st.spinner("Syncing all rows from Production_Stock to Stock_Record..."):
+                try:
+                    sync_res = requests.post(
+                        WEB_APP_URL,
+                        json={"action": "sync_all_stock_record"},
+                        allow_redirects=True,
+                        timeout=30,
+                    ).json()
+                    if sync_res.get("status") == "success":
+                        st.success(f"✅ Synced {sync_res.get('synced', 0)} item(s) to Stock_Record!")
+                        st.rerun()
+                    else:
+                        st.error(f"❌ Sync failed: {sync_res.get('message', 'Unknown error')}")
+                except Exception as e:
+                    st.error(f"❌ Network error: {e}")
+
+    if not stock_record_df.empty:
+        sr_companies = ["All"] + sorted(
+            stock_record_df["Company"].dropna().astype(str).str.strip().unique().tolist()
+        )
+        sel_sr_comp = st.selectbox("Filter by Company", sr_companies, key="sr_comp_filter")
+
+        view_sr_df = stock_record_df.copy()
+        if sel_sr_comp != "All":
+            view_sr_df = view_sr_df[view_sr_df["Company"].astype(str).str.strip() == sel_sr_comp]
+
+        st.dataframe(view_sr_df, use_container_width=True, hide_index=True)
+        st.download_button(
+            "⬇️ Download Stock Record (Excel)",
+            data=df_to_excel_bytes(view_sr_df, "Stock_Record"),
+            file_name="Stock_Record.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    else:
+        st.info("No records in `Stock_Record` yet. Submit a production entry or click **Sync All from Production_Stock** above.")
+
+# ------------------------------------------------------
+# Tab 4: History Log (Production_Stock_H)
+# ------------------------------------------------------
+with tab4:
     st.subheader("📜 Production History Log (Production_Stock_H)")
     if not history_df.empty:
         st.dataframe(history_df.iloc[::-1], use_container_width=True, hide_index=True)
+        st.download_button(
+            "⬇️ Download History Log (Excel)",
+            data=df_to_excel_bytes(history_df, "Production_Stock_H"),
+            file_name="Production_Stock_History.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
     else:
         st.info("No history log records available.")
